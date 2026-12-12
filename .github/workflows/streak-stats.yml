@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - ".github/workflows/streak-stats.yml"
+      - ".github/scripts/activity_graph.py"
   workflow_dispatch:
 
 permissions:
@@ -22,35 +23,38 @@ jobs:
 
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@v5
 
       - name: Generate light streak stats
         uses: DenverCoder1/github-readme-streak-stats@main
         with:
           options: user=${{ github.repository_owner }}&theme=default&hide_border=true&disable_animations=true
-          path: profile/streak-light.svg
+          path: ${{ runner.temp }}/streak-light.svg
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate dark streak stats
+        id: streak
         uses: DenverCoder1/github-readme-streak-stats@main
         with:
           options: user=${{ github.repository_owner }}&theme=transparent&hide_border=true&stroke=30363d&ring=58a6ff&fire=f0883e&currStreakLabel=e6edf3&sideLabels=8b949e&currStreakNum=f0f6fc&dates=8b949e&sideNums=f0f6fc&disable_animations=true
-          path: profile/streak-dark.svg
+          path: ${{ runner.temp }}/streak-dark.svg
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate GitHub stats cards
+        id: stats
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
           STATS_USERNAME: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          stats_tmp_dir="$(mktemp -d)"
           stats_light_url="https://github-stats-extended.vercel.app/api?username=${STATS_USERNAME}&show_icons=true&theme=default&hide_border=true"
           stats_dark_url="https://github-stats-extended.vercel.app/api?username=${STATS_USERNAME}&show_icons=true&theme=transparent&hide_border=true&bg_color=00000000&title_color=58a6ff&text_color=e6edf3&icon_color=58a6ff&border_color=30363d"
 
-          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$stats_light_url" -o "$stats_tmp_dir/stats-light.svg"
-          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$stats_dark_url" -o "$stats_tmp_dir/stats-dark.svg"
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$stats_light_url" -o "$RUNNER_TEMP/stats-light.svg"
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$stats_dark_url" -o "$RUNNER_TEMP/stats-dark.svg"
 
-          for stats_file in "$stats_tmp_dir/stats-light.svg" "$stats_tmp_dir/stats-dark.svg"; do
+          for stats_file in "$RUNNER_TEMP/stats-light.svg" "$RUNNER_TEMP/stats-dark.svg"; do
             grep -q '<svg' "$stats_file"
             if grep -Eiq 'Something went wrong|Maximum retries exceeded|PAT_1|Resource not accessible' "$stats_file"; then
               echo "Stats provider returned an error card: $stats_file"
@@ -58,38 +62,32 @@ jobs:
             fi
           done
 
-          mv "$stats_tmp_dir/stats-light.svg" profile/stats-light.svg
-          mv "$stats_tmp_dir/stats-dark.svg" profile/stats-dark.svg
-
       - name: Generate activity graph cards
+        id: activity
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
-          ACTIVITY_USERNAME: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          activity_tmp_dir="$(mktemp -d)"
-          activity_light_url="https://github-readme-activity-graphkayan.vercel.app/graph?username=${ACTIVITY_USERNAME}&bg_color=ffffff&color=24292f&line=0969da&point=f78166&area=true&area_color=1f6feb22&title_color=24292f&hide_border=true&custom_title=Contribution%20Graph"
-          activity_dark_url="https://github-readme-activity-graphkayan.vercel.app/graph?username=${ACTIVITY_USERNAME}&bg_color=0d1117&color=e6edf3&line=58a6ff&point=f78166&area=true&area_color=1f6feb33&title_color=e6edf3&hide_border=true&custom_title=Contribution%20Graph"
-
-          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$activity_light_url" -o "$activity_tmp_dir/activity-light.svg"
-          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --max-time 30 "$activity_dark_url" -o "$activity_tmp_dir/activity-dark.svg"
-
-          for activity_file in "$activity_tmp_dir/activity-light.svg" "$activity_tmp_dir/activity-dark.svg"; do
-            grep -q '<svg' "$activity_file"
-            grep -q 'Contribution Graph' "$activity_file"
-            if grep -Eiq 'Something went wrong|Maximum retries|PAT_1|Resource not accessible|402 Payment Required' "$activity_file"; then
-              echo "Activity graph provider returned an error card: $activity_file"
-              exit 1
-            fi
-          done
-
-          mv "$activity_tmp_dir/activity-light.svg" profile/activity-light.svg
-          mv "$activity_tmp_dir/activity-dark.svg" profile/activity-dark.svg
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/activity_graph.py "$GITHUB_REPOSITORY_OWNER" "$RUNNER_TEMP"
 
       - name: Commit generated cards
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          STREAK: ${{ steps.streak.outcome }}
+          STATS: ${{ steps.stats.outcome }}
+          ACTIVITY: ${{ steps.activity.outcome }}
         run: |
+          # Publish only complete pairs, even if another generator failed.
+          stage_pair() {
+            if [[ "$2" == success ]]; then
+              cp "$RUNNER_TEMP/$1-"{light,dark}.svg profile/
+              git add "profile/$1-"{light,dark}.svg
+            fi
+          }
+          stage_pair streak "$STREAK"
+          stage_pair stats "$STATS"
+          stage_pair activity "$ACTIVITY"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add profile/*.svg
           if git diff --cached --quiet; then
             exit 0
           fi
